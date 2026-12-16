@@ -1,0 +1,4 @@
+# 結果と変換データ
+experiments/
+converted/
+__pycache__/

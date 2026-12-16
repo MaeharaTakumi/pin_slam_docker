@@ -1,0 +1,31 @@
+# PIN-SLAM の SLAM モード（自分で位置推定＋ループ閉じ込み）。公式 config/lidar_slam/run.yaml をもとにした屋外用
+setting:
+  name: "slam_outdoor"
+  output_root: "./experiments"
+  deskew: True           # 点ごとの time / t / timestamp があれば回転中の歪みを補正
+process:
+  min_range_m: 1.5       # 近すぎる点（車体など）を除く距離 [m]
+  max_range_m: 80.0      # 遠すぎる点を除く距離 [m]
+sampler:
+  surface_sample_range_m: 0.25
+neuralpoints:
+  voxel_size_m: 0.4      # 神経点の間隔 [m]
+  search_alpha: 0.5      # 激しい動きに強くしたいときは大きく
+continual:
+  batch_size_new_sample: 1000
+  pool_capacity: 1e7
+  pool_filter_freq: 10
+tracker:
+  source_vox_down_m: 0.6
+  iter_n: 50
+  valid_nn_k: 5
+pgo:
+  map_context: True
+  context_cosdist: 0.3
+optimizer:
+  batch_size: 10000
+  adaptive_iters: True
+eval:
+  wandb_vis_on: False
+  silence_log: True
+  mc_res_m: 0.2          # 実行中に作るメッシュの解像度 [m]

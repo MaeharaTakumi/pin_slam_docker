@@ -1,0 +1,24 @@
+# 既存の位置姿勢で地図化するモード（tracker 節なし → 位置推定をせず与えた位置で地図化、pgo も無効）
+# pose_path は run_mapping.sh が実行時に書き込む。単独で使うときは自分で設定する
+setting:
+  name: "mapping_with_pose"
+  output_root: "./experiments"
+  pose_path: ""          # TUM 形式（tools/bag_to_pinslam.py の poses_tum.txt）
+  deskew: True           # 点ごとの time があれば回転中の歪みを補正（位置はスキャン中央の時刻に合わせる）
+  first_frame_ref: False # True にすると最初のフレームを原点にする（地図座標が原点から遠いとき）
+process:
+  min_range_m: 1.5       # 近すぎる点（車体など）を除く距離 [m]
+  max_range_m: 60.0      # 遠すぎる点を除く距離 [m]
+sampler:
+  surface_sample_range_m: 0.25
+neuralpoints:
+  voxel_size_m: 0.4      # 神経点の間隔 [m]（細かくするとメッシュは細かくなるが重い）
+continual:
+  batch_size_new_sample: 1000
+  pool_capacity: 1e7
+optimizer:
+  batch_size: 10000
+eval:
+  wandb_vis_on: False
+  silence_log: True
+  mc_res_m: 0.2          # 実行中に作るメッシュの解像度 [m]
