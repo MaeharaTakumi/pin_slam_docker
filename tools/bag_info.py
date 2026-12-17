@@ -57,9 +57,14 @@ def describe_cloud(reader, conn, n_samples):
                 hs = stamp_to_sec(msg.header.stamp)
                 span = tt.max() - tt.min()
                 print(f"    時刻フィールドの範囲: {tt.min():.6f} 〜 {tt.max():.6f}（幅 {span * 1e3:.1f} ms）")
-                if tt.min() > 1e8:  # 絶対時刻（秒）とみなす
-                    pos = (hs - tt.min()) / span if span > 0 else float("nan")
-                    print(f"    header.stamp はスキャン内の位置 {pos:.2f}（0=開始, 1=終了）→ 中央に合わせる TIME_OFFSET ≈ {(0.5 - pos) * span:+.3f} s")
+                if tt.min() > 1e8 or tt.min() < 0:
+                    # 絶対時刻（秒）か、負の値を含む = header.stamp からの相対時刻（velodyne ドライバなど）
+                    ref = hs if tt.min() > 1e8 else 0.0
+                    pos = (ref - tt.min()) / span if span > 0 else float("nan")
+                    kind = "絶対時刻" if tt.min() > 1e8 else "header.stamp からの相対時刻（負の値を含む）"
+                    print(f"    時刻フィールドは{kind}。header.stamp はスキャン内の位置 {pos:.2f}（0=開始, 1=終了）"
+                          f"→ 中央に合わせる TIME_OFFSET ≈ {(0.5 - pos) * span:+.3f} s"
+                          "（位置姿勢がスキャンごとに同じ stamp で推定されたものなら 0 の方が合うことがある）")
                 else:
                     print("    時刻フィールドは相対値。header.stamp がスキャンの開始か終了かはドライバの仕様で確認"
                           f"（開始なら TIME_OFFSET=+{span / 2:.3f}, 終了なら -{span / 2:.3f}）")

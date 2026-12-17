@@ -20,6 +20,7 @@ CONFIG="${CONFIG:-/work/config/mapping_with_pose.yaml}"       # 地図化モー�
 OUT="${OUT:-/work/experiments}"                               # 結果の出力先
 FLAGS="${FLAGS:--vsm}"                                        # GPU が無ければ -c を足す
 EXTRA_CONVERT_ARGS="${EXTRA_CONVERT_ARGS:-}"                  # 変換スクリプトへの追加引数（例 --step 2 --relative）
+RANGE="${RANGE:-}"                                            # 処理するフレーム範囲 "開始 終了 間隔"（空なら全部。変換は全部する）
 # ==========================================================================
 
 CONVERT_ARGS=(--cloud-topic "${CLOUD_TOPIC}" --pose-source "${POSE_SOURCE}" --time-offset "${TIME_OFFSET}")
@@ -40,5 +41,7 @@ fi
 # 2) pose_path を書き込んだ実行用設定を作って地図化
 RUN_CONFIG="${CONVERTED}/mapping_run.yaml"
 sed "s#^\(\s*pose_path:\).*#\1 \"${CONVERTED}/poses_tum.txt\"#" "${CONFIG}" > "${RUN_CONFIG}"
+RANGE_OPT=()
+[ -n "${RANGE}" ] && RANGE_OPT=(--range ${RANGE})
 cd "${PIN_SLAM_DIR}"
-python pin_slam.py "${RUN_CONFIG}" -i "${CONVERTED}/pointclouds" -o "${OUT}" ${FLAGS}
+python pin_slam.py "${RUN_CONFIG}" -i "${CONVERTED}/pointclouds" -o "${OUT}" ${FLAGS} "${RANGE_OPT[@]}"
