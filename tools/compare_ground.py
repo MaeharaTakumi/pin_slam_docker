@@ -5,8 +5,10 @@ PIN-SLAM のメッシュを、別の地図（nvblox など）の床面メッシ�
 1. 位置合わせ（--align-to を付けたとき）: PIN-SLAM のメッシュを、床面メッシュと同じ座標系の全体メッシュに ICP（点と面、粗→細）で剛体で合わせる。
    初期値は --init（x y z qx qy qz qw）か --init-from-bag（bag の最初の PoseStamped と同じ時刻の tf map → LiDAR から
    T_tf @ inv(T_pose)。PIN-SLAM の結果が PoseStamped の座標系か、最初の LiDAR の座標系のとき使える）。
-2. 床面の比較: 床面メッシュ（--ref）の上に GRID_M 間隔相当の点を取り、各点の RAY_START_M 上から真下に光線を飛ばして
-   PIN-SLAM のメッシュに最初に当たる高さとの差 dz = z_PIN − z_ref を求める（|dz| > MAX_DZ_M なら「面なし」）。
+2. 床面の比較: 床面メッシュ（--ref）の上に GRID_M 間隔相当の点を取り、各点を通る鉛直線と PIN-SLAM のメッシュの交点のうち
+   床面に一番近いものとの高さの差 dz = z_PIN − z_ref を求める（±MAX_DZ_M 以内に交点が無ければ「面なし」）。
+   あわせて、床面の MAX_DZ_M 上から下ろした光線が最初に当たる面が、その一番近い面より EXTRA_ABOVE_M 以上高い点を
+   「床の上に余分な面がある」として数える（PIN-SLAM は観測の少ない所に泡のような面を作ることがある）。
 3. 出力（--out）: summary.json（統計・変換行列）、ground_dz.png（上から見た dz と分布）
 
 使い方の例:
@@ -31,8 +33,9 @@ ICP_VOXEL_M = 0.2                       # ICP 用に頂点を間引く間隔 [m]
 ICP_STAGES_M = [3.0, 1.5, 0.6, 0.3]     # ICP の対応点の最大距離を粗→細に [m]
 ICP_ITER = 60                           # 各段の反復回数
 GRID_M = 0.25                           # 床面の比べる点の間隔の目安 [m]
-RAY_START_M = 0.5                       # 光線を飛ばし始める高さ（床面から上）[m]
-MAX_DZ_M = 0.5                          # これより高さの差が大きい（当たらない）点は「面なし」[m]
+MAX_DZ_M = 0.5                          # 床面の上下この範囲に交点が無い点は「面なし」[m]
+EXTRA_ABOVE_M = 0.05                    # 最初に当たる面が一番近い面よりこれ以上高ければ「床の上に余分な面」[m]
+SEED = 0                                # 床面の点の取り方の乱数の種
 DZ_CLIP_M = 0.2                         # 図の色の範囲 ±[m]
 TF_TOPICS = {"/tf": False, "/tf_static": True}
 # ====================================================
@@ -90,33 +93,41 @@ def align(mesh, target_mesh, T0):
 
 def ground_dz(mesh, ref):
     """
-    機能: 床面 ref の上の点から真下に光線を飛ばし、mesh との高さの差を求める
+    機能: 床面 ref の上の点を通る鉛直線と mesh の交点から、床面に一番近い面との高さの差と、床の上の余分な面の有無を求める
     入力: mesh ... 比べるメッシュ（位置合わせ済み）, ref ... 床面メッシュ
-    出力: (xyz (N,3) 床面の点, dz (N,) 面なしは NaN)
+    出力: (xyz (N,3) 床面の点, dz (N,) 面なしは NaN, extra (N,) bool 床の上に余分な面がある)
     """
     n = max(int(ref.get_surface_area() / GRID_M ** 2), 1000)
+    o3d.utility.random.seed(SEED)                   # 同じ床面なら毎回同じ点で比べる
     pts = np.asarray(ref.sample_points_uniformly(number_of_points=n, use_triangle_normal=False).points)
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(mesh))
     rays = np.zeros((len(pts), 6), dtype=np.float32)
-    rays[:, :3] = pts + [0.0, 0.0, RAY_START_M]
+    rays[:, :3] = pts + [0.0, 0.0, MAX_DZ_M]      # 床面の MAX_DZ_M 上から真下へ
     rays[:, 5] = -1.0
-    t_hit = scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy()
-    dz = RAY_START_M - t_hit                      # 当たった高さ − 床面の高さ
-    dz[~np.isfinite(dz) | (np.abs(dz) > MAX_DZ_M)] = np.nan
-    return pts, dz
+    hits = scene.list_intersections(o3d.core.Tensor(rays))
+    splits, t_hit = hits["ray_splits"].numpy(), hits["t_hit"].numpy()
+    dz = np.full(len(pts), np.nan)
+    extra = np.zeros(len(pts), dtype=bool)
+    for k in range(len(pts)):
+        h = MAX_DZ_M - t_hit[splits[k]:splits[k + 1]]    # 交点の高さ − 床面の高さ（上から順）
+        h = h[np.abs(h) <= MAX_DZ_M]
+        if len(h):
+            dz[k] = h[np.argmin(np.abs(h))]
+            extra[k] = h.max() - dz[k] >= EXTRA_ABOVE_M
+    return pts, dz, extra
 
 
-def summarize(dz):
+def summarize(dz, extra):
     """
     機能: dz の統計を辞書にする
-    入力: dz ... (N,) 面なしは NaN
+    入力: dz ... (N,) 面なしは NaN, extra ... (N,) 床の上に余分な面がある
     出力: dict
     """
     v = dz[np.isfinite(dz)]
     a = np.abs(v)
     return {
-        "n_points": int(len(dz)), "coverage": float(len(v) / len(dz)),
+        "n_points": int(len(dz)), "coverage": float(len(v) / len(dz)), "frac_extra_surface_above": float(extra.mean()),
         "dz_median_m": float(np.median(v)), "dz_mean_m": float(v.mean()), "dz_std_m": float(v.std()),
         "dz_p5_m": float(np.percentile(v, 5)), "dz_p95_m": float(np.percentile(v, 95)),
         "abs_dz_median_m": float(np.median(a)), "abs_dz_p90_m": float(np.percentile(a, 90)),
@@ -141,14 +152,15 @@ def plot(pts, dz, stats, title, path):
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
     ax.legend(loc="upper left", markerscale=8)
-    ax.set_title(title)
+    fig.suptitle(title)
     v = dz[ok]
     ah.hist(np.clip(v, -MAX_DZ_M, MAX_DZ_M), bins=100, range=(-MAX_DZ_M, MAX_DZ_M), color="0.4")
     ah.axvline(stats["dz_median_m"], color="r", lw=1)
-    ah.set_xlabel("dz [m]")
+    ah.set_xlabel("dz [m]（床面に一番近い面）")
     ah.set_ylabel("点の数")
     ah.set_title(f"中央値 {stats['dz_median_m'] * 100:+.1f} cm, |dz| 中央値 {stats['abs_dz_median_m'] * 100:.1f} cm\n"
-                 f"|dz|<5cm {stats['frac_abs_dz_lt_0.05']:.0%}, <10cm {stats['frac_abs_dz_lt_0.10']:.0%}, 面あり {stats['coverage']:.0%}")
+                 f"|dz|<5cm {stats['frac_abs_dz_lt_0.05']:.0%}, <10cm {stats['frac_abs_dz_lt_0.10']:.0%}, 面あり {stats['coverage']:.0%}\n"
+                 f"床の上 {MAX_DZ_M} m 以内に余分な面 {stats['frac_extra_surface_above']:.0%}")
     fig.tight_layout()
     fig.savefig(path, dpi=110)
     plt.close(fig)
@@ -186,15 +198,15 @@ def main():
         print(f"位置合わせ → {args.align_to}")
         T, icp_log = align(mesh, o3d.io.read_triangle_mesh(str(args.align_to)), T0)
     mesh.transform(T)
-    pts, dz = ground_dz(mesh, ref)
-    stats = summarize(dz)
+    pts, dz, extra = ground_dz(mesh, ref)
+    stats = summarize(dz, extra)
     stats.update({"mesh": str(args.mesh), "ref": str(args.ref), "align_to": str(args.align_to) if args.align_to else None,
                   "T_init": T0.tolist(), "T_final": T.tolist(), "icp": icp_log,
-                  "params": {"GRID_M": GRID_M, "RAY_START_M": RAY_START_M, "MAX_DZ_M": MAX_DZ_M}})
+                  "params": {"GRID_M": GRID_M, "MAX_DZ_M": MAX_DZ_M, "EXTRA_ABOVE_M": EXTRA_ABOVE_M}})
     (args.out / "summary.json").write_text(json.dumps(stats, indent=2, ensure_ascii=False))
-    np.save(args.out / "ground_dz.npy", np.column_stack([pts, dz]))
+    np.save(args.out / "ground_dz.npy", np.column_stack([pts, dz, extra]))
     plot(pts, dz, stats, args.title or str(args.mesh), args.out / "ground_dz.png")
-    print(json.dumps({k: v for k, v in stats.items() if not k.startswith("T_")}, indent=1, ensure_ascii=False))
+    print(json.dumps({k: v for k, v in stats.items() if not k.startswith("T_") and k != "icp"}, indent=1, ensure_ascii=False))
 
 
 if __name__ == "__main__":
