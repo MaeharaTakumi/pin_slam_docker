@@ -78,15 +78,17 @@ def align(mesh, target_mesh, T0):
     入力: mesh, target_mesh ... TriangleMesh, T0 ... 初期値 (4,4)
     出力: (T (4,4), 段ごとの [対応距離, fitness, rmse] のリスト)
     """
-    src, dst = to_icp_cloud(mesh), to_icp_cloud(target_mesh)
+    # 旧 API の registration_icp は Open3D 0.19 でこの大きさの点群だと segfault することがある（1 スレッドでも、段は毎回ちがう）ので tensor 版を使う
+    src = o3d.t.geometry.PointCloud.from_legacy(to_icp_cloud(mesh))
+    dst = o3d.t.geometry.PointCloud.from_legacy(to_icp_cloud(target_mesh))
+    treg = o3d.t.pipelines.registration
     T, log = T0, []
     for d in ICP_STAGES_M:
-        res = o3d.pipelines.registration.registration_icp(
-            src, dst, d, T,
-            o3d.pipelines.registration.TransformationEstimationPointToPlane(o3d.pipelines.registration.TukeyLoss(k=d)),
-            o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=ICP_ITER))
-        T = res.transformation
-        log.append([d, res.fitness, res.inlier_rmse])
+        kernel = treg.robust_kernel.RobustKernel(treg.robust_kernel.RobustKernelMethod.TukeyLoss, d)
+        res = treg.icp(src, dst, d, o3d.core.Tensor(T), treg.TransformationEstimationPointToPlane(kernel),
+                       treg.ICPConvergenceCriteria(max_iteration=ICP_ITER))
+        T = res.transformation.numpy()
+        log.append([d, float(res.fitness), float(res.inlier_rmse)])
         print(f"  ICP 対応距離 {d:.2f} m: fitness {res.fitness:.3f}, rmse {res.inlier_rmse:.3f} m")
     return T, log
 
